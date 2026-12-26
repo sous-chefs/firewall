@@ -4,6 +4,7 @@ provides :firewall_rule_firewalld
 unified_mode true
 use '_partial/_firewall_rule'
 property :zone, String
+property :service, String
 
 %i(create delete).each do |operation|
   action operation do
@@ -15,11 +16,16 @@ property :zone, String
     end
     raise ArgumentError, 'Only one of source_port, port, or dest_port can be an Array' if arrays.length > 1
 
+    if property_is_set?(:service) && (%i(port source_port dest_port redirect_port protocol).any? { |property| property_is_set?(property) } ||
+                                      %i(redirect masquerade).include?(new_resource.command))
+      raise ArgumentError, 'A firewalld service cannot share a rule with a port, protocol or NAT target'
+    end
+
     parent = new_resource
     variants = arrays.empty? ? [nil] : parent.public_send(arrays.first)
     variants.each do |item|
       properties = {}
-      %i(zone source destination).each do |property|
+      %i(zone source destination service).each do |property|
         properties[property] = parent.public_send(property) if parent.property_is_set?(property)
       end
       properties[:priority] = parent.position if parent.property_is_set?(:position)

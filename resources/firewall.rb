@@ -26,6 +26,9 @@ property :allow_established, [true, false], default: true
     next unless new_resource.enabled
 
     parent = new_resource
+    if operation == :install && parent.backend == :firewalld && parent.property_is_set?(:log_level)
+      Chef::Log.warn("firewall[#{parent.name}] log_level controls UFW logging. Configure firewalld logging on individual rich rules.")
+    end
     public_send("firewall_backend_#{parent.backend}", parent.name) do
       %i(enabled log_level rules rule_resources ipv6_enabled
          package_options input_policy forward_policy output_policy ruleset ufw_defaults
