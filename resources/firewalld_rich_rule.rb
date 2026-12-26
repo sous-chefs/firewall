@@ -19,6 +19,7 @@ property :zone,
 
 property :priority,
          Integer,
+         callbacks: { 'must fit a signed 16-bit priority' => ->(value) { (-32_768..32_767).cover?(value) } },
          description: 'Specifies the priority of the rule, ranging from -32768 to 32767. Lower values have higher precedence. See rule option "priority" in firewalld.richlanguage(5).'
 
 property :source,
@@ -199,6 +200,8 @@ action_class do
   include FirewallCookbook::Helpers::FirewalldDBus
 
   def get_rich_rule_string
+    return new_resource.raw if property_is_set?(:raw)
+
     if (property_is_set?(:port) || property_is_set?(:forward_port) || property_is_set?(:source_port)) &&
        !property_is_set?(:protocol)
       raise 'Property "protocol" is required when using "port", "forward_port", or "source_port" properties.'
@@ -208,9 +211,7 @@ action_class do
       raise 'Property "mark_set" is required when using the "mark" rule_action.'
     end
 
-    # :raw takes precedence if specified, ignoring all other properties.
-    # Otherwise, build the rich rule string based on given properties
-    rule = property_is_set?(:raw) ? new_resource.raw : build_rich_rule
+    rule = build_rich_rule
     Chef::Log.debug rule
     rule
   end
@@ -226,27 +227,15 @@ action_class do
     zone_object['org.fedoraproject.FirewallD1.config.zone']
   end
 
-  def requires_family?
-    property_is_set?(:family) || property_is_set?(:forward_port) ||
-      property_is_set?(:source) || property_is_set?(:source_not) ||
-      property_is_set?(:destination) || property_is_set?(:destination_not) ||
-      property_is_set?(:to_address)
-  end
-
   def ip_family
-    # If they explicitly set family then leave as-is
-    return new_resource.family if property_is_set?(:family)
-
-    return unless requires_family?
-
-    # Determine the IP address family based on provided properties
-    [:source, :source_not, :destination, :destination_not, :to_address].each do |property|
-      next unless new_resource.property_is_set?(property)
-      ip = IPAddr.new(new_resource.send(property))
-      return ip.ipv4? ? :ipv4 : :ipv6
+    families = %i(source source_not destination destination_not to_address).filter_map do |property|
+      address = new_resource.public_send(property)
+      IPAddr.new(address).ipv4? ? :ipv4 : :ipv6 if address
     end
+    families << new_resource.family if property_is_set?(:family)
+    raise ArgumentError, 'Rich rule addresses must match the same IP family' if families.uniq.size > 1
 
-    :ipv4 if property_is_set?(:forward_port)
+    families.first || (:ipv4 if property_is_set?(:forward_port))
   end
 
   # A helper method within action_class to construct the rich rule string
@@ -255,7 +244,8 @@ action_class do
 
     rule_parts = []
     rule_parts << 'rule'
-    rule_parts << "family=\"#{ip_family}\"" if ip_family
+    family = ip_family
+    rule_parts << "family=\"#{family}\"" if family
     rule_parts << "priority=\"#{r.priority}\""                         if property_is_set?(:priority)
     rule_parts << "source address=\"#{r.source}\""                     if property_is_set?(:source)
     rule_parts << "source not address=\"#{r.source_not}\""             if property_is_set?(:source_not)

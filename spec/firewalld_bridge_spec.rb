@@ -36,10 +36,14 @@ describe 'firewall D-Bus backend dispatch' do
   recipe do
     firewall 'default' do
       backend :firewalld
+      log_level :low
       action :install
     end
   end
-  it { is_expected.to install_firewalld('default') }
+  it 'explains explicitly configured UFW logging on firewalld' do
+    expect(Chef::Log).to receive(:warn).with(/log_level controls UFW logging/).at_least(:once)
+    expect(chef_run).to install_firewalld('default')
+  end
   it 'does not add iptables-only established rules or restart an unchanged D-Bus service' do
     expect(chef_run.find_resources(:firewall_rule)).to be_empty
     expect(chef_run.run_context.delayed_actions).to be_empty
@@ -63,6 +67,37 @@ describe 'generic firewalld rich-rule bridge' do
   end
   it { is_expected.to add_firewalld_rich_rule('ports [22/tcp]').with(zone: 'internal', port: 22, source: '192.0.2.0/24', priority: -5, rule_action: :accept) }
   it { is_expected.to add_firewalld_rich_rule('ports [80..90/tcp]').with(zone: 'internal', port: '80-90') }
+
+  context 'matching a named firewalld service' do
+    recipe do
+      firewall 'default' do
+        backend :firewalld
+        action :nothing
+      end
+      firewall_rule 'ssh clients' do
+        zone 'internal'
+        service 'ssh'
+      end
+    end
+    it { is_expected.to add_firewalld_rich_rule('ssh clients').with(service: 'ssh', zone: 'internal', rule_action: :accept) }
+  end
+
+  context 'matching a service with a redirect port' do
+    recipe do
+      firewall 'default' do
+        backend :firewalld
+        action :nothing
+      end
+      firewall_rule 'ssh clients' do
+        service 'ssh'
+        redirect_port 2222
+      end
+    end
+
+    it 'rejects the conflict even with the default allow command' do
+      expect { chef_run }.to raise_error(ArgumentError, /A firewalld service cannot share a rule/)
+    end
+  end
 
   context 'deleting a rule' do
     recipe do
@@ -102,11 +137,14 @@ describe 'generic firewalld rich-rule bridge' do
         action :nothing
       end
       firewall_rule 'unsupported' do
-        interface 'eth0'
+        dest_port 33349...33408
+        source '127.0.0.1/32'
+        interface 'lo'
+        command :allow
       end
     end
     it 'fails rather than silently applying a broader rule' do
-      expect { chef_run }.to raise_error(ArgumentError, /Unsupported firewalld rule properties: interface/)
+      expect { chef_run }.to raise_error(ArgumentError, /Unsupported firewalld rule properties: interface.*zone/)
     end
   end
 end
@@ -147,6 +185,21 @@ describe 'firewalld rich rule rendering' do
     end
   end
 
+  context 'an existing raw rule' do
+    before { allow(zone).to receive(:queryRichRule).with('rule drop').and_return(true) }
+    recipe do
+      firewalld_rich_rule 'already present' do
+        raw 'rule drop'
+        port 443
+      end
+    end
+    it 'leaves the existing rule and avoids a reload' do
+      chef_run
+      expect(zone).not_to have_received(:addRichRule)
+      expect(runtime).not_to have_received(:reload)
+    end
+  end
+
   context 'explicit false flags' do
     recipe do
       firewalld_rich_rule 'allow' do
@@ -164,6 +217,38 @@ describe 'firewalld rich rule rendering' do
       chef_run
       expect(zone).to have_received(:addRichRule).with('rule port port="443" protocol="tcp" accept')
     end
+  end
+
+  context 'a raw rule with unused structured properties' do
+    recipe do
+      firewalld_rich_rule 'raw' do
+        raw 'rule drop'
+        port 443
+      end
+    end
+    it 'passes through the declared rule' do
+      chef_run
+      expect(zone).to have_received(:addRichRule).with('rule drop')
+    end
+  end
+
+  context 'mixed IP families' do
+    recipe do
+      firewalld_rich_rule 'invalid' do
+        source '::1'
+        destination '127.0.0.1'
+      end
+    end
+    it { expect { chef_run }.to raise_error(ArgumentError, /same IP family/) }
+  end
+
+  context 'priority overflow' do
+    recipe do
+      firewalld_rich_rule 'invalid' do
+        priority 32_768
+      end
+    end
+    it { expect { chef_run }.to raise_error(Chef::Exceptions::ValidationFailed, /signed 16-bit/) }
   end
 
   context 'local port forwarding' do

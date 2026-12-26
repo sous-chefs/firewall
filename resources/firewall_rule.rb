@@ -20,9 +20,8 @@ property :include_comment, [true, false], default: true
 property :log_prefix, String
 property :log_group, Integer
 
-# only used for Windows Firewalls
-property :program, String
-property :service, String
+property :program, String # Windows Firewall
+property :service, String # Windows Firewall or a named firewalld service
 
 # for when you just want to pass a raw rule
 property :raw, String
@@ -44,12 +43,16 @@ property :notify_firewall, [true, false], default: true
       end
     end
     if parent.backend == :firewalld
-      unsupported = %i(direction logging interface dest_interface stateful include_comment program service raw).select do |property|
+      unsupported = %i(direction logging interface dest_interface stateful include_comment program raw).select do |property|
         rule.property_is_set?(property)
       end
-      raise ArgumentError, "Unsupported firewalld rule properties: #{unsupported.join(', ')}" unless unsupported.empty?
+      unless unsupported.empty?
+        message = "Unsupported firewalld rule properties: #{unsupported.join(', ')}"
+        message += '. Rich rules apply to a zone. Use zone only when its full scope is intended.' if unsupported.include?(:interface)
+        raise ArgumentError, message
+      end
       firewall_rule_firewalld rule.name do
-        %i(command protocol source source_port port dest_port destination position description redirect_port zone).each do |property|
+        %i(command protocol source source_port port dest_port destination position description redirect_port zone service).each do |property|
           public_send(property, rule.public_send(property)) if rule.property_is_set?(property)
         end
         action operation
